@@ -60,6 +60,8 @@ class ClickableSummaryCard(QFrame):
 class RepositoryDetailsPage(QWidget):
 
     back_requested = Signal()
+    gui_workspace_requested = Signal(dict)
+    cli_workspace_requested = Signal(dict)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -159,13 +161,20 @@ class RepositoryDetailsPage(QWidget):
         self.workspace_layout = QHBoxLayout()
         self.workspace_layout.setSpacing(16)
 
-        self.gui_card = self.create_summary_card(
+        self.gui_card = ClickableSummaryCard(
             "GUI",
             "Open the graphical repository workspace."
         )
-        self.cli_card = self.create_summary_card(
+        self.gui_card.clicked.connect(
+            lambda: self.gui_workspace_requested.emit(self.current_repo) if self.current_repo else None
+        )
+
+        self.cli_card = ClickableSummaryCard(
             "CLI",
             "Open the command-line repository workspace."
+        )
+        self.cli_card.clicked.connect(
+            lambda: self.cli_workspace_requested.emit(self.current_repo) if self.current_repo else None
         )
 
         self.workspace_layout.addWidget(self.gui_card)

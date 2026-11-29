@@ -29,6 +29,7 @@ class CommandInput(QLineEdit):
         return False
 
 class CLIPage(QWidget):
+    back_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -44,6 +45,21 @@ class CLIPage(QWidget):
         self.layout = QVBoxLayout(self)
         self.layout.setContentsMargins(32, 28, 32, 28)
         self.layout.setSpacing(16)
+
+        self.back_button = QPushButton("←  Back")
+        self.back_button.clicked.connect(self.back_requested.emit)
+        self.back_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.back_button.setStyleSheet("""
+            QPushButton {
+                background: transparent;
+                border: none;
+                color: #8B949E;
+                font-size: 13px;
+                padding: 0px;
+            }
+            QPushButton:hover { color: #E6EDF3; }
+        """)
+        self.layout.addWidget(self.back_button, alignment=Qt.AlignmentFlag.AlignLeft)
 
         # Header
         header_layout = QHBoxLayout()
@@ -217,16 +233,17 @@ Type 'help' to see available commands.
 
         self.command_input.clear()
 
+    def set_workspace(self, path):
+        if not path:
+            return
+        self.workspace_path = path
+        self.navigation.current_directory = path
+        self.output.append(f"Workspace selected: {path}")
+
     def select_workspace(self):
-
         dialog = WorkspaceDialog(self)
-
         if dialog.exec():
-            self.workspace_path = dialog.workspace_path
-
-            self.navigation.current_directory = self.workspace_path
-
-            self.output.append(f"Workspace selected: {self.workspace_path}")
+            self.set_workspace(dialog.workspace_path)
 
     def autocomplete(self):
 

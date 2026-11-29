@@ -1,6 +1,6 @@
 import os
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QFrame, QTextEdit, QDialog, QListWidget, QListWidgetItem)
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 
 from services.cli.navigation.commands import NavigationCommands
 from services.cli.git.commands import GitCommands
@@ -101,6 +101,7 @@ class FilePickerDialog(QDialog):
         ]
 
 class GUIWorkspacePage(QWidget):
+    back_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -114,6 +115,21 @@ class GUIWorkspacePage(QWidget):
         self.layout = QVBoxLayout(self)
         self.layout.setContentsMargins(32, 28, 32, 28)
         self.layout.setSpacing(16)
+
+        self.back_button = QPushButton("←  Back")
+        self.back_button.clicked.connect(self.back_requested.emit)
+        self.back_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.back_button.setStyleSheet("""
+            QPushButton {
+                background: transparent;
+                border: none;
+                color: #8B949E;
+                font-size: 13px;
+                padding: 0px;
+            }
+            QPushButton:hover { color: #E6EDF3; }
+        """)
+        self.layout.addWidget(self.back_button, alignment=Qt.AlignmentFlag.AlignLeft)
 
         # Header
         header_layout = QHBoxLayout()
@@ -260,13 +276,18 @@ class GUIWorkspacePage(QWidget):
 
         self.refresh_status()
 
+    def set_workspace(self, path):
+        if not path:
+            return
+        self.workspace_path = path
+        self.navigation.current_directory = path
+        self.workspace_label.setText(f"Current Workspace: {path}")
+        self.refresh_status()
+
     def select_workspace(self):
         dialog = WorkspaceDialog(self)
         if dialog.exec():
-            self.workspace_path = dialog.workspace_path
-            self.navigation.current_directory = self.workspace_path
-            self.workspace_label.setText(f"Current Workspace: {self.workspace_path}")
-            self.refresh_status()
+            self.set_workspace(dialog.workspace_path)
 
     def refresh_status(self):
         success, result = self.git_commands.get_file_changes()

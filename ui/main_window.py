@@ -1,5 +1,5 @@
+import os, subprocess
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QMainWindow, QStackedWidget, QWidget
-
 from services.settings.settings_service import SettingsService
 from ui.components.sidebar import Sidebar
 from ui.pages.cli import CLIPage
@@ -9,6 +9,7 @@ from ui.pages.repositories import RepositoriesPage
 from ui.pages.repository_details import RepositoryDetailsPage
 from ui.pages.settings import SettingsPage
 from ui.theme import build_global_stylesheet
+from ui.dialogs.workspace_dialog import WorkspaceDialog
 
 
 class MainWindow(QMainWindow):
@@ -45,6 +46,9 @@ class MainWindow(QMainWindow):
         self.repository_details_page.back_requested.connect(self.show_repositories)
         self.repositories_page.repository_selected.connect(self.show_repository_details)
 
+        self.repository_details_page.gui_workspace_requested.connect(self.open_repo_gui_workspace)
+        self.repository_details_page.cli_workspace_requested.connect(self.open_repo_cli_workspace)
+
         self.overview_page.load_github_profile()
 
         self.overview_page.gui_requested.connect(
@@ -52,6 +56,13 @@ class MainWindow(QMainWindow):
         )
         self.overview_page.cli_requested.connect(
             lambda: self.pages.setCurrentWidget(self.cli_workspace if hasattr(self, "cli_workspace") else self.cli_page)
+        )
+
+        self.gui_workspace.back_requested.connect(
+            lambda: self.pages.setCurrentWidget(self.repository_details_page)
+        )
+        self.cli_page.back_requested.connect(
+            lambda: self.pages.setCurrentWidget(self.repository_details_page)
         )
 
         self.pages.addWidget(self.overview_page)
@@ -106,3 +117,96 @@ class MainWindow(QMainWindow):
     def show_settings(self):
         self.settings_page.load_values()
         self.pages.setCurrentWidget(self.settings_page)
+
+    def _find_local_clone_by_remote(self, root_dir, full_name, max_depth=5):
+        if not root_dir or not os.path.isdir(root_dir):
+            return None
+
+        target_suffix = f"{full_name.lower()}.git"
+        target_plain = full_name.lower()
+        base_depth = root_dir.rstrip(os.sep).count(os.sep)
+
+        for current_root, dirs, _ in os.walk(root_dir):
+            depth = current_root.rstrip(os.sep).count(os.sep) - base_depth
+            dirs[:] = [
+                d for d in dirs
+                if not d.startswith(".")
+                and not d.startswith("$")
+                and d not in {
+                    "venv", ".venv", "node_modules", "__pycache__",
+                    "Veya_Workspaces", "System Volume Information", "Recovery"
+                }
+            ]
+            if depth > max_depth:
+                dirs[:] = []
+                continue
+
+            git_dir = os.path.join(current_root, ".git")
+            if os.path.isdir(git_dir):
+                dirs[:] = []
+                res = subprocess.run(
+                    ["git", "-C", current_root, "remote", "get-url", "origin"],
+                    capture_output=True,
+                    text=True
+                )
+                if res.returncode == 0:
+                    remote_url = res.stdout.strip().lower()
+                    if remote_url.endswith(target_suffix) or remote_url.endswith(target_plain):
+                        return current_root
+        return None
+
+    def _resolve_repo_workspace(self, repo):
+        repo_name = repo.get("name")
+        full_name = repo.get("full_name") or repo_name
+        saved_paths = self.settings_service.get("repo_workspaces", {})
+
+        # 1. Return previously resolved path (ignoring auto-created Veya_Workspaces copies)
+        local_path = saved_paths.get(full_name)
+        if local_path and "Veya_Workspaces" not in local_path and os.path.isdir(local_path):
+            return local_path
+
+       # 2. Scan the entire drive root (e.g. D:\) up to 5 levels deep by Git remote URL
+        veya_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        drive_root = os.path.splitdrive(veya_root)[0] + os.sep  # e.g. D:\
+        coding_root = os.path.dirname(os.path.dirname(veya_root))
+
+        for root in (drive_root, os.path.expanduser("~")):
+            found = self._find_local_clone_by_remote(root, full_name, max_depth=5)
+            if found:
+                saved_paths[full_name] = found
+                self.settings_service.set("repo_workspaces", saved_paths)
+                return found
+
+        # 3. Only if truly not on your PC anywhere -> clone into Veya_Workspaces
+        clone_url = repo.get("clone_url")
+        if clone_url:
+            base_dir = os.path.join(coding_root, "Veya_Workspaces")
+            os.makedirs(base_dir, exist_ok=True)
+            target_dir = os.path.join(base_dir, repo_name)
+            if not os.path.isdir(target_dir):
+                result = subprocess.run(
+                    ["git", "clone", clone_url, target_dir],
+                    capture_output=True,
+                    text=True
+                )
+                if result.returncode != 0:
+                    return None
+            saved_paths[full_name] = target_dir
+            self.settings_service.set("repo_workspaces", saved_paths)
+            return target_dir
+
+        return None
+
+    def open_repo_gui_workspace(self, repo):
+        path = self._resolve_repo_workspace(repo)
+        if not path:
+            return
+        self.gui_workspace.set_workspace(path)
+        self.pages.setCurrentWidget(self.gui_workspace)
+
+    def open_repo_cli_workspace(self, repo):
+        path = self._resolve_repo_workspace(repo)
+        if not path:
+            return
+        self.cli_page.set_workspace(path)
+        self.pages.setCurrentWidget(self.cli_page)
