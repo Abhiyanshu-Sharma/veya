@@ -53,14 +53,6 @@ class Sidebar(QFrame):
 
         layout.addStretch()
 
-        self.account_btn = QPushButton("Account")
-        self.account_btn.setIcon(
-            self.style().standardIcon(QStyle.StandardPixmap.SP_DirHomeIcon)
-        )
-        self.account_btn.setCheckable(True)
-        self.nav_group.addButton(self.account_btn)
-        layout.addWidget(self.account_btn)
-
         self.settings_btn = QPushButton("Settings")
         self.settings_btn.setIcon(
             self.style().standardIcon(QStyle.StandardPixmap.SP_FileDialogDetailedView)

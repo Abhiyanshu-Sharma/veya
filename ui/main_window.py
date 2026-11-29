@@ -11,6 +11,8 @@ from ui.pages.settings import SettingsPage
 from ui.theme import build_global_stylesheet
 from ui.dialogs.workspace_dialog import WorkspaceDialog
 
+from datetime import datetime
+
 
 class MainWindow(QMainWindow):
 
@@ -50,6 +52,9 @@ class MainWindow(QMainWindow):
         self.repository_details_page.cli_workspace_requested.connect(self.open_repo_cli_workspace)
 
         self.overview_page.load_github_profile()
+
+        self.overview_page.recent_projects.repository_clicked.connect(self.show_repository_details)
+        self._refresh_recent_repositories()
 
         self.overview_page.gui_requested.connect(
             lambda: self.pages.setCurrentWidget(self.gui_workspace)
@@ -110,9 +115,33 @@ class MainWindow(QMainWindow):
         self.repositories_page.load_repositories()
         self.pages.setCurrentWidget(self.repositories_page)
 
+    def _record_recent_repository(self, repo):
+        if not repo:
+            return
+        full_name = repo.get("full_name") or repo.get("name")
+        recent = self.settings_service.get("recent_repositories", [])
+        recent = [r for r in recent if (r.get("full_name") or r.get("name")) != full_name]
+
+        entry = dict(repo)
+        entry["last_opened"] = datetime.now().isoformat()
+        recent.insert(0, entry)
+        recent = recent[:4]
+
+        self.settings_service.set("recent_repositories", recent)
+        self._refresh_recent_repositories()
+
+    def _refresh_recent_repositories(self):
+        recent = self.settings_service.get("recent_repositories", [])
+        self.overview_page.recent_projects.set_repositories(recent)
+
     def show_repository_details(self, repo):
+        self._record_recent_repository(repo)
         self.repository_details_page.set_repository(repo)
         self.pages.setCurrentWidget(self.repository_details_page)
+
+    def show_settings(self):
+        self.settings_page.load_values()
+        self.pages.setCurrentWidget(self.settings_page)
 
     def show_settings(self):
         self.settings_page.load_values()
@@ -198,6 +227,7 @@ class MainWindow(QMainWindow):
         return None
 
     def open_repo_gui_workspace(self, repo):
+        self._record_recent_repository(repo)
         path = self._resolve_repo_workspace(repo)
         if not path:
             return
@@ -205,6 +235,7 @@ class MainWindow(QMainWindow):
         self.pages.setCurrentWidget(self.gui_workspace)
 
     def open_repo_cli_workspace(self, repo):
+        self._record_recent_repository(repo)
         path = self._resolve_repo_workspace(repo)
         if not path:
             return
