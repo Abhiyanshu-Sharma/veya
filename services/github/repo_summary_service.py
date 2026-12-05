@@ -76,9 +76,10 @@ class RepoSummaryService:
         manifest_content = ""
         found_manifest = ""
         for candidate in manifest_names:
-            if candidate in paths:
-                found_manifest = candidate
-                content_url = f"{self.BASE_URL}/repos/{full_name}/contents/{candidate}"
+            matched_path = candidate if candidate in paths else next((p for p in paths if p.endswith(f"/{candidate}")), "")
+            if matched_path:
+                found_manifest = matched_path
+                content_url = f"{self.BASE_URL}/repos/{full_name}/contents/{matched_path}"
                 try:
                     c_resp = self._get(content_url)
                     if c_resp.status_code == 200:
@@ -413,18 +414,20 @@ class RepoSummaryService:
         return [{"language": fallback_lang or "Unknown", "percent": 100.0}]
 
     def _detect_entry_points(self, paths):
-        candidates = {
+        root_candidates = {
             "main.py", "app.py", "run.py", "manage.py", "cli.py",
             "index.js", "index.ts", "server.js", "app.js",
             "src/main.jsx", "src/main.tsx", "src/App.jsx", "src/App.tsx",
             "main.go", "src/main.rs", "lib/main.dart", "Dockerfile",
         }
+        nested_names = {"main.py", "app.py", "manage.py", "main.jsx", "main.tsx", "index.js", "index.ts"}
         found = []
         for p in paths:
-            if p in candidates or p.split("/")[-1] in {"main.py", "app.py", "manage.py"}:
+            base = p.split("/")[-1]
+            if p in root_candidates or base in nested_names:
                 if p not in found:
                     found.append(p)
-        return found[:5]
+        return found[:8]
 
     def _extract_dependencies(self, manifest_name, manifest_content, readme_text):
         deps = []
@@ -448,11 +451,10 @@ class RepoSummaryService:
             except Exception:
                 pass
 
-        # Fallback: check README for well-known libraries when no manifest exists
         if not deps and readme_text:
             known_tools = [
                 "PySide6", "PyQt6", "FastAPI", "Flask", "Django", "React",
-                "Next.js", "Node.js", "Express", "OpenCV", "keyring", "PyInstaller",
+                "Vite", "Tailwind", "Next.js", "Node.js", "Express", "OpenCV", "keyring", "PyInstaller",
             ]
             lower_readme = readme_text.lower()
             for tool in known_tools:
@@ -461,8 +463,8 @@ class RepoSummaryService:
 
         return deps
 
-    def _build_module_guide(self, paths):
-        folder_roles = {
+    def _infer_folder_role(self, folder_name, rel_files):
+        static_roles = {
             "ui": "Presentation layer — application windows, pages, themes, and reusable interface widgets.",
             "services": "Core business logic — API clients, credential storage, settings persistence, and system integrations.",
             "components": "Reusable UI building blocks shared across multiple views or screens.",
@@ -474,7 +476,63 @@ class RepoSummaryService:
             "assets": "Static resources including icons, images, and visual media.",
             "src": "Primary source directory containing application logic and components.",
         }
+        if folder_name.lower() in static_roles:
+            return static_roles[folder_name.lower()]
 
+        lower_files = [f.lower() for f in rel_files]
+        traits = []
+        if any("package.json" in f for f in lower_files):
+            if any("vite.config" in f for f in lower_files):
+                traits.append("Standalone Vite + React module")
+            elif any("src/app.js" in f or "src/index.js" in f for f in lower_files):
+                traits.append("Standalone React (CRA) module")
+            else:
+                traits.append("Node.js / JavaScript sub-project")
+        elif any(f.endswith((".py",)) for f in lower_files):
+            traits.append("Python module")
+        elif any(f.endswith((".js", ".jsx", ".ts", ".tsx")) for f in lower_files):
+            traits.append("JavaScript / frontend module")
+        else:
+            traits.append("Project directory")
+
+        sub_areas = []
+        if any("/components/" in f for f in lower_files):
+            sub_areas.append("UI components")
+        if any("/hooks/" in f for f in lower_files):
+            sub_areas.append("custom hooks")
+        if any("tailwind.config" in f for f in lower_files):
+            sub_areas.append("Tailwind CSS styling")
+        if any("test" in f for f in lower_files):
+            sub_areas.append("unit tests")
+
+        if sub_areas:
+            return f"{traits[0]} with {', '.join(sub_areas)}."
+        return f"{traits[0]} organizing core source and configuration files."
+
+    def _rank_key_files(self, rel_files):
+        noise_names = {".gitignore", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "__init__.py", "robots.txt"}
+        noise_exts = (".svg", ".png", ".ico", ".jpg", ".jpeg", ".woff", ".ttf")
+
+        filtered = [
+            f for f in rel_files
+            if f.split("/")[-1] not in noise_names and not f.lower().endswith(noise_exts)
+        ]
+        if not filtered:
+            filtered = rel_files
+
+        def score(path):
+            low = path.lower()
+            if any(k in low for k in ("main.", "app.", "index.js", "index.ts", "/components/", "/hooks/", "/pages/", "/services/")):
+                return 0
+            if low.endswith((".py", ".jsx", ".tsx", ".js", ".ts", ".go", ".rs", ".dart")):
+                return 1
+            if low.endswith((".html", ".css", ".sql")):
+                return 2
+            return 3
+
+        return sorted(filtered, key=lambda p: (score(p), len(p)))[:5]
+
+    def _build_module_guide(self, paths):
         grouped = {}
         root_files = []
         for p in paths:
@@ -490,24 +548,20 @@ class RepoSummaryService:
             guide.append({
                 "folder": "/ (Root)",
                 "file_count": len(root_files),
-                "role": "Application entry point, documentation, and build/environment configuration.",
-                "key_files": root_files[:6],
+                "role": "Repository root — documentation, entry points, and workspace configuration.",
+                "key_files": self._rank_key_files(root_files),
             })
 
-        for folder, files in sorted(grouped.items(), key=lambda x: len(x[1]), reverse=True):
-            role = folder_roles.get(
-                folder.lower(),
-                f"Feature module containing {len(files)} project {'file' if len(files) == 1 else 'files'}."
-            )
-            short_files = [f.split("/", 1)[1] for f in files[:6]]
+        for folder, files in sorted(grouped.items(), key=lambda x: (-len(x[1]), x[0])):
+            rel_files = [f.split("/", 1)[1] for f in files]
             guide.append({
                 "folder": f"{folder}/",
                 "file_count": len(files),
-                "role": role,
-                "key_files": short_files,
+                "role": self._infer_folder_role(folder, rel_files),
+                "key_files": self._rank_key_files(rel_files),
             })
 
-        return guide[:10]
+        return guide[:12]
 
     def generate_technical_data(self, repo):
         data = self.inspect_repository(repo)
